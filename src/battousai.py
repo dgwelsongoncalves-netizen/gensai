@@ -20,6 +20,7 @@ import pikepdf
 import fitz
 
 from src.logger import configurar_logger
+from src.pdfa import RESERVA_BYTES, VERSOES_PDFA, marcar_pdfa, tem_marca_pdfa
 
 logger = configurar_logger("gensai")
 
@@ -104,11 +105,14 @@ def comprimir_pdf(
         f"-dMonoImageResolution={dpi}",
     ]
 
-    if pdfa_versao in (1, 2):
+    if pdfa_versao in VERSOES_PDFA:
         comando.extend([
             f"-dPDFA={pdfa_versao}",
             "-dPDFACompatibilityPolicy=1",
         ])
+        if not escala_cinza:
+            # O PDF/A admite um só espaço de cor de dispositivo, o do perfil gravado (sRGB).
+            comando.append("-sColorConversionStrategy=RGB")
 
     if escala_cinza:
         comando.extend([
@@ -139,6 +143,12 @@ def comprimir_pdf(
     if resultado.returncode != 0 or not caminho_saida.exists():
         logger.error("Falha no Ghostscript: %s", resultado.stderr.strip())
         raise RuntimeError(f"Falha ao executar Ghostscript: {resultado.stderr}")
+
+    # Quando não consegue converter, o Ghostscript gera um PDF comum e termina sem erro.
+    if pdfa_versao in VERSOES_PDFA and not tem_marca_pdfa(caminho_saida):
+        erro = "O Ghostscript não conseguiu converter este documento para PDF/A."
+        logger.error(erro)
+        raise RuntimeError(erro)
 
     return caminho_saida
 
@@ -324,17 +334,24 @@ def dividir_pdf_por_tamanho(
     pasta_saida: Path,
     prefixo_nome: str,
     limite_mb: float,
+    pdfa_versao: int = 0,
 ) -> List[Path]:
     """
     Fatia um PDF em múltiplos arquivos respeitando o teto em MB com medição real em RAM.
+    Com pdfa_versao, identifica cada arquivo gerado como PDF/A (o conteúdo já deve estar convertido).
     """
+    pdfa_ativo = pdfa_versao in VERSOES_PDFA
     # Folga de 2% para compatibilidade com portais que calculam MB em base decimal (1.000.000)
     limite_bytes = int(limite_mb * 1024 * 1024 * 0.98)
+    if pdfa_ativo and limite_bytes > RESERVA_BYTES:
+        limite_bytes -= RESERVA_BYTES  # a marca PDF/A é gravada depois da medição
     tamanho_atual = caminho_pdf.stat().st_size
 
     if limite_bytes <= 0 or tamanho_atual <= limite_bytes:
         destino_unico = pasta_saida / f"{prefixo_nome}_gensai.pdf"
         shutil.copy2(caminho_pdf, destino_unico)
+        if pdfa_ativo:
+            marcar_pdfa(destino_unico, pdfa_versao)
         logger.info(
             "Arquivo já está dentro do limite (%.2f MB). Salvo sem dividir.",
             tamanho_atual / (1024 * 1024),
@@ -368,8 +385,10 @@ def dividir_pdf_por_tamanho(
 
             caminho_parte = pasta_saida / f"{prefixo_nome}_parte_{parte_atual}.pdf"
             caminho_parte.write_bytes(dados)
+            if pdfa_ativo:
+                marcar_pdfa(caminho_parte, pdfa_versao)
 
-            mb_parte = len(dados) / (1024 * 1024)
+            mb_parte = caminho_parte.stat().st_size / (1024 * 1024)
             logger.info(
                 "Parte %d gerada: páginas %d a %d (%.2f MB).",
                 parte_atual,
@@ -413,7 +432,9 @@ def executar_corte(
     with tempfile.TemporaryDirectory(prefix="gensai_battousai_") as temp_dir:
         pdf_comprimido = Path(temp_dir) / "comprimido.pdf"
 
-        if vale_a_pena_comprimir(caminho_entrada, nivel, pdfa, cinza):
+        # Em PDF/A a conversão é obrigatória, mesmo que não reduza o tamanho: o original não é PDF/A.
+        pdfa_ativo = pdfa in VERSOES_PDFA
+        if pdfa_ativo or vale_a_pena_comprimir(caminho_entrada, nivel, pdfa, cinza):
             comprimir_pdf_paralelo(
                 caminho_entrada=caminho_entrada,
                 caminho_saida=pdf_comprimido,
@@ -422,7 +443,7 @@ def executar_corte(
                 escala_cinza=cinza,
             )
 
-            if pdf_comprimido.stat().st_size > caminho_entrada.stat().st_size:
+            if not pdfa_ativo and pdf_comprimido.stat().st_size > caminho_entrada.stat().st_size:
                 logger.warning(
                     "PDF comprimido ficou maior que o original. Usando o arquivo original como base."
                 )
@@ -438,6 +459,7 @@ def executar_corte(
             pasta_saida=destino,
             prefixo_nome=prefixo,
             limite_mb=limite_mb,
+            pdfa_versao=pdfa,
         )
 
     tempo_total = time.perf_counter() - t_total

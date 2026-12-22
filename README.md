@@ -9,6 +9,13 @@ Ferramenta livre (**GNU GPLv3**) para compressão em DPI controlado, conversão 
 - **Motor Battousai:** compressão com Ghostscript e fatiamento seguro com PyMuPDF (`fitz`).
 - **Atualizador Integrado:** verificação silenciosa de novas versões via GitHub Releases.
 
+## Sobre o PDF/A
+
+- Cada arquivo gerado, dividido ou não, recebe a identificação PDF/A-1b (ou 2b, com `--pdfa 2`) e o perfil de cor sRGB.
+- O Gensai não valida a conformidade. Para conferir um arquivo, use o [veraPDF](https://verapdf.org/).
+- O PDF/A-1 não aceita transparência: páginas que a usam são convertidas em imagem, e o arquivo pode ficar maior que o original. Se o tribunal aceitar PDF/A-2, prefira `--pdfa 2`.
+- A conversão altera o arquivo, então assinaturas digitais existentes no PDF original são perdidas.
+
 ## Privacidade e Segurança (LGPD)
 
 - **Processamento 100% local:** nenhum arquivo processual é enviado para servidores externos.
